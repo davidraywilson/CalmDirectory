@@ -90,10 +90,12 @@ class MainActivity : ComponentActivity() {
                     val navBackStackEntry by navController.currentBackStackEntryAsState()
                     val searchViewModel: SearchViewModel = viewModel()
                     val sharedMapViewModel: SharedMapViewModel = viewModel()
+                    val mainViewModel: MainViewModel = viewModel()
                     val focusRequester = remember { FocusRequester() }
                     val currentRoute = navBackStackEntry?.destination?.route
                     val isFullScreenMapRoute = currentRoute?.startsWith("map?") == true ||
-                        currentRoute?.startsWith("navigation_active?") == true
+                        currentRoute?.startsWith("navigation_active?") == true ||
+                        currentRoute?.startsWith("fullscreen_map") == true
 
                     LaunchedEffect(pendingDeepLinkRoute) {
                         pendingDeepLinkRoute?.let { route ->
@@ -122,7 +124,29 @@ class MainActivity : ComponentActivity() {
                                     popEnterTransition = { fadeIn(animationSpec = snap()) },
                                     popExitTransition = { fadeOut(animationSpec = snap()) }
                                 ) {
-                                    composable("main") { MainScreen(navController, searchViewModel = searchViewModel) }
+                                    composable("main") {
+                                        MainScreen(
+                                            navController = navController,
+                                            searchViewModel = searchViewModel,
+                                            mainViewModel = mainViewModel
+                                        )
+                                    }
+                                    composable(
+                                        "fullscreen_map?category={category}",
+                                        arguments = listOf(
+                                            navArgument("category") {
+                                                type = NavType.StringType
+                                                defaultValue = "favorites"
+                                            }
+                                        )
+                                    ) { backStackEntry ->
+                                        val category = backStackEntry.arguments?.getString("category") ?: "favorites"
+                                        FullScreenMapScreen(
+                                            navController = navController,
+                                            category = category,
+                                            mainViewModel = mainViewModel
+                                        )
+                                    }
                             composable("settings") {
                                 val scrollToLocationSettings =
                                     navController.previousBackStackEntry?.savedStateHandle?.get<Boolean>(
@@ -212,12 +236,14 @@ class MainActivity : ComponentActivity() {
                             }
 
                             composable(
-                                "details/{poiName}/{poiAddress}/{poiCountry}/{poiPhone}/{poiDescription}/{poiHours}?poiWebsite={poiWebsite}&lat={lat}&lng={lng}&placeId={placeId}",
+                                "details/{poiName}/{poiAddress}/{poiCountry}/{poiPhone}/{poiDescription}/{poiHours}?poiWebsite={poiWebsite}&lat={lat}&lng={lng}&placeId={placeId}&rating={rating}&userRatingCount={userRatingCount}",
                                 arguments = listOf(
                                     navArgument("poiWebsite") { type = NavType.StringType; nullable = true },
-                                    navArgument("lat") { type = NavType.FloatType },
-                                    navArgument("lng") { type = NavType.FloatType },
-                                    navArgument("placeId") { type = NavType.StringType; nullable = true }
+                                    navArgument("lat") { type = NavType.FloatType; defaultValue = 0f },
+                                    navArgument("lng") { type = NavType.FloatType; defaultValue = 0f },
+                                    navArgument("placeId") { type = NavType.StringType; nullable = true },
+                                    navArgument("rating") { type = NavType.FloatType; defaultValue = -1f },
+                                    navArgument("userRatingCount") { type = NavType.IntType; defaultValue = -1 }
                                 )
                             ) { backStackEntry ->
                                 val poiName = URLDecoder.decode(
@@ -246,12 +272,32 @@ class MainActivity : ComponentActivity() {
                                     StandardCharsets.UTF_8.toString()
                                 )
                                 val poiHours = if (poiHoursString == "NA" || poiHoursString == "N/A") emptyList() else poiHoursString.split(",")
-                                val poiLat: Double? = backStackEntry.arguments?.getFloat("lat")?.toDouble()
-                                val poiLng: Double? = backStackEntry.arguments?.getFloat("lng")?.toDouble()
+                                val rawLat = backStackEntry.arguments?.getFloat("lat")?.toDouble()
+                                val poiLat: Double? = if (rawLat != null && rawLat != 0.0) rawLat else null
+                                val rawLng = backStackEntry.arguments?.getFloat("lng")?.toDouble()
+                                val poiLng: Double? = if (rawLng != null && rawLng != 0.0) rawLng else null
                                 val poiWebsite = backStackEntry.arguments?.getString("poiWebsite")
                                 val placeId = backStackEntry.arguments?.getString("placeId")
+                                val ratingArg = backStackEntry.arguments?.getFloat("rating")
+                                val rating = if (ratingArg != null && ratingArg >= 0f) ratingArg.toDouble() else null
+                                val userRatingCountArg = backStackEntry.arguments?.getInt("userRatingCount")
+                                val userRatingCount = if (userRatingCountArg != null && userRatingCountArg >= 0) userRatingCountArg else null
 
-                                PoiDetailsScreen(poiName, poiAddress, poiCountry, poiPhone, poiDescription, poiHours, poiWebsite, poiLat, poiLng, placeId, navController)
+                                PoiDetailsScreen(
+                                    poiName = poiName,
+                                    poiAddress = poiAddress,
+                                    poiCountry = poiCountry,
+                                    poiPhone = poiPhone,
+                                    poiDescription = poiDescription,
+                                    poiHours = poiHours,
+                                    poiWebsite = poiWebsite,
+                                    poiLat = poiLat,
+                                    poiLng = poiLng,
+                                    placeId = placeId,
+                                    navController = navController,
+                                    rating = rating,
+                                    userRatingCount = userRatingCount
+                                )
                             }
                         }
                         } // end CompositionLocalProvider

@@ -20,3 +20,15 @@ buildscript {
 tasks.register('clean', Delete) {
     delete rootProject.buildDir
 }
+
+subprojects {
+    if (name == 'paperui') {
+        plugins.withId('com.android.library') {
+            androidComponents {
+                finalizeDsl { extension ->
+                    extension.compileSdk = 36
+                }
+            }
+        }
+    }
+}

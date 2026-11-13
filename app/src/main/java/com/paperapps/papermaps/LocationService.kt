@@ -24,7 +24,7 @@ class LocationService(private val context: Context) {
      * 1. Use the newest last-known location from GPS or NETWORK providers, if present.
      * 2. Fallback to actively requesting a fresh location fix.
      */
-    suspend fun getBestLocationOrNull(): Location? {
+    suspend fun getBestLocationOrNull(forceRefresh: Boolean = false): Location? {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             return null
@@ -42,13 +42,18 @@ class LocationService(private val context: Context) {
         }
 
         val newestLastKnown = candidates.maxByOrNull { it.time }
-        if (newestLastKnown != null) {
+        // If not forcing refresh and last known location is fresh (< 5 minutes), use it immediately
+        if (!forceRefresh && newestLastKnown != null && (System.currentTimeMillis() - newestLastKnown.time) < 5 * 60 * 1000) {
             return newestLastKnown
         }
 
-        return kotlinx.coroutines.withTimeoutOrNull(3000L) {
+        // Actively request a fresh location fix
+        val freshLocation = kotlinx.coroutines.withTimeoutOrNull(3000L) {
             getCurrentLocation()
         }
+
+        // Return fresh location if acquired, otherwise fall back to newest last known (better than null)
+        return freshLocation ?: newestLastKnown
     }
 
     suspend fun getCurrentLocation(): Location? {
@@ -57,32 +62,34 @@ class LocationService(private val context: Context) {
             return null
         }
 
-        // Prefer GPS provider for highest accuracy
-        // but gracefully fall back to NETWORK provider when GPS is disabled or unavailable.
-        val provider: String = when {
-            locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) ->
-                LocationManager.GPS_PROVIDER
-            locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ->
-                LocationManager.NETWORK_PROVIDER
-            else -> return null
-        }
+        val providers = listOfNotNull(
+            LocationManager.GPS_PROVIDER.takeIf { locationManager.isProviderEnabled(it) },
+            LocationManager.NETWORK_PROVIDER.takeIf { locationManager.isProviderEnabled(it) }
+        )
+        if (providers.isEmpty()) return null
 
-        return kotlinx.coroutines.withTimeoutOrNull(3000L) {
-            suspendCancellableCoroutine { continuation ->
-                val cancellationSignal = CancellationSignal()
-                continuation.invokeOnCancellation {
-                    cancellationSignal.cancel()
-                }
-                LocationManagerCompat.getCurrentLocation(
-                    locationManager,
-                    provider,
-                    cancellationSignal,
-                    ContextCompat.getMainExecutor(context)
-                ) { location: Location? ->
-                    continuation.resume(location)
+        for (provider in providers) {
+            val location = kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                suspendCancellableCoroutine { continuation ->
+                    val cancellationSignal = CancellationSignal()
+                    continuation.invokeOnCancellation {
+                        cancellationSignal.cancel()
+                    }
+                    LocationManagerCompat.getCurrentLocation(
+                        locationManager,
+                        provider,
+                        cancellationSignal,
+                        ContextCompat.getMainExecutor(context)
+                    ) { loc: Location? ->
+                        continuation.resume(loc)
+                    }
                 }
             }
+            if (location != null && !(location.latitude == 0.0 && location.longitude == 0.0)) {
+                return location
+            }
         }
+        return null
     }
 
     fun startLocationUpdates(listener: LocationListener) {

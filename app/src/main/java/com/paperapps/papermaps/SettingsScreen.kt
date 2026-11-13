@@ -35,6 +35,7 @@ import com.paperapps.paperui.components.PanoramaPager
 import com.paperapps.paperui.components.ApplicationBar
 import com.paperapps.paperui.components.AppbarAction
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -123,6 +124,29 @@ fun SettingsScreen(
             }
         }
 
+    val activity = context as? androidx.activity.ComponentActivity
+    var hasBeenPaused by remember { mutableStateOf(false) }
+    
+    if (activity != null) {
+        DisposableEffect(activity) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                when (event) {
+                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> hasBeenPaused = true
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                        if (hasBeenPaused) {
+                            hasBeenPaused = false
+                            if (navController.currentDestination?.route == "settings") {
+                                viewModel.refreshLocation()
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+            activity.lifecycle.addObserver(observer)
+            onDispose { activity.lifecycle.removeObserver(observer) }
+        }
+    }
     LaunchedEffect(pagerState.currentPage, refreshRegionsTrigger) {
         if (pagerState.currentPage == 1) {
             offlineManager.getOfflineRegions().collect { regions ->

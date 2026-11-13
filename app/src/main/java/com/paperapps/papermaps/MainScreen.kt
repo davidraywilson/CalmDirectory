@@ -3,12 +3,14 @@ package com.paperapps.papermaps
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -37,6 +39,7 @@ import com.mudita.mmd.components.bottom_sheet.ModalBottomSheetMMD
 import com.mudita.mmd.components.bottom_sheet.SheetValue
 import com.mudita.mmd.components.bottom_sheet.rememberModalBottomSheetMMDState
 import com.mudita.mmd.components.buttons.ButtonMMD
+import com.mudita.mmd.components.divider.HorizontalDividerMMD
 import com.mudita.mmd.components.progress_indicator.CircularProgressIndicatorMMD
 import com.mudita.mmd.components.text_field.TextFieldMMD
 import com.paperapps.paperui.components.AppbarAction
@@ -70,27 +73,28 @@ fun MainScreen(
     val isRefreshingLocation by mainViewModel.isRefreshingLocation.collectAsState()
     val locationVersion by mainViewModel.locationVersion.collectAsState()
 
-    // Refresh location when the app returns to the foreground.
-    // We gate on ON_PAUSE having fired first — since the observer is registered after the
-    // Activity is already resumed, the very first ON_RESUME fires before we're attached and
-    // would incorrectly trigger a refresh on every recomposition without this guard.
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val activity = context as? androidx.activity.ComponentActivity
     var hasBeenPaused by remember { mutableStateOf(false) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE -> hasBeenPaused = true
-                Lifecycle.Event.ON_RESUME -> {
-                    if (hasBeenPaused) {
-                        hasBeenPaused = false
-                        mainViewModel.refreshOnForeground()
+    
+    if (activity != null) {
+        DisposableEffect(activity) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> hasBeenPaused = true
+                    Lifecycle.Event.ON_RESUME -> {
+                        if (hasBeenPaused) {
+                            hasBeenPaused = false
+                            if (navController.currentDestination?.route == "main") {
+                                mainViewModel.refreshOnForeground()
+                            }
+                        }
                     }
+                    else -> {}
                 }
-                else -> {}
             }
+            activity.lifecycle.addObserver(observer)
+            onDispose { activity.lifecycle.removeObserver(observer) }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val bottomSheetState = rememberModalBottomSheetMMDState(
@@ -221,133 +225,161 @@ fun MainScreen(
         val pagerState = rememberPagerState(pageCount = { categories.size })
         val categoryResults by mainViewModel.categoryResults.collectAsState()
         val categoryLoading by mainViewModel.categoryLoading.collectAsState()
+        val favoritesPois by mainViewModel.favoritesPois.collectAsState()
+        val currentLocation by mainViewModel.currentLocation.collectAsState()
 
-        val handlePoiSelection: (Poi) -> Unit = { poi ->
-            if (poi.isPlace) {
-                val encodedName = URLEncoder.encode(poi.name, StandardCharsets.UTF_8.toString()).replace("/", "%2F")
-                val addressString = "${poi.address.street}, ${poi.address.city}, ${poi.address.state} ${poi.address.zip}, ${poi.address.country}"
-                val encodedAddress = URLEncoder.encode(addressString, StandardCharsets.UTF_8.toString()).replace("/", "%2F")
-                val country = poi.address.country
-                val encodedCountry = URLEncoder.encode(country, StandardCharsets.UTF_8.toString()).replace("/", "%2F")
-                val rawPhone = poi.phone?.takeIf { it.isNotBlank() } ?: "NA"
-                val encodedPhone = URLEncoder.encode(rawPhone, StandardCharsets.UTF_8.toString()).replace("/", "%2F")
-                val encodedDescription = URLEncoder.encode(poi.description ?: "NA", StandardCharsets.UTF_8.toString()).replace("/", "%2F")
-                val encodedHours = URLEncoder.encode(if (poi.hours.isEmpty()) "NA" else poi.hours.joinToString(","), StandardCharsets.UTF_8.toString()).replace("/", "%2F")
+        val currentCategory = categories.getOrElse(pagerState.currentPage) { "favorites" }
+        val activePois = if (currentCategory == "favorites") {
+            favoritesPois
+        } else {
+            categoryResults[currentCategory] ?: emptyList()
+        }
 
-                var route = "details/$encodedName/$encodedAddress/$encodedCountry/$encodedPhone/$encodedDescription/$encodedHours"
-                val websiteParam = poi.website?.let { URLEncoder.encode(it, StandardCharsets.UTF_8.toString()) } ?: ""
-                route += "?poiWebsite=$websiteParam"
-                if (poi.lat != null && poi.lng != null) {
-                    route += "&lat=${poi.lat}&lng=${poi.lng}"
-                } else {
-                    route += "&lat=0.0&lng=0.0"
-                }
-                if (poi.placeId != null) {
-                    route += "&placeId=${URLEncoder.encode(poi.placeId, StandardCharsets.UTF_8.toString())}"
-                }
-                navController.navigate(route)
-            } else if (poi.lat != null && poi.lng != null) {
-                val encodedName = URLEncoder.encode(poi.name, StandardCharsets.UTF_8.toString())
-                val addressString = "${poi.address.street}, ${poi.address.city}, ${poi.address.state} ${poi.address.zip}, ${poi.address.country}"
-                val encodedAddress = URLEncoder.encode(addressString, StandardCharsets.UTF_8.toString())
-                navController.navigate("map?poiName=$encodedName&poiAddress=$encodedAddress&isPlace=false&lat=${poi.lat}&lng=${poi.lng}")
+        LaunchedEffect(currentCategory, currentSortOption, locationVersion) {
+            if (currentCategory != "favorites") {
+                mainViewModel.fetchCategory(currentCategory)
             }
         }
 
-        Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            PanoramaHeader(
-                pagerState = pagerState,
-                titles = categories,
-                coroutineScope = scope,
-                screenTitle = "PaperMaps"
-            )
+        val handlePoiSelection: (Poi) -> Unit = { poi ->
+            navigateToPoi(navController, poi)
+        }
 
-            PanoramaPager(
-                state = pagerState,
-                modifier = Modifier.weight(1f)
-            ) { page ->
-                val title = categories[page]
-                if (page == 0) {
-                    LandingFavorites(
-                        quickLocations = quickLocations,
-                        onQuickLocationClicked = { quickLoc ->
-                            scope.launch {
-                                val coords = geocodingService.getCoordinates(quickLoc.address)
-                                val lat = coords?.first ?: 0.0
-                                val lng = coords?.second ?: 0.0
-                                val encodedName = URLEncoder.encode(quickLoc.label, StandardCharsets.UTF_8.toString())
-                                val encodedAddress = URLEncoder.encode(quickLoc.address, StandardCharsets.UTF_8.toString())
-                                navController.navigate("map?poiName=$encodedName&poiAddress=$encodedAddress&isPlace=false&lat=$lat&lng=$lng")
-                            }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            val topMapHeight = maxHeight * 0.20f
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top map view (about 20% of the screen, above the paperui navigation)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(topMapHeight)
+                ) {
+                    PoiMapView(
+                        modifier = Modifier.fillMaxSize(),
+                        pois = activePois,
+                        centerLocation = currentLocation,
+                        enableGestures = false,
+                        onMapClicked = {
+                            val encodedCategory = URLEncoder.encode(currentCategory, StandardCharsets.UTF_8.toString())
+                            navController.navigate("fullscreen_map?category=$encodedCategory")
                         }
                     )
-                } else {
-                    LaunchedEffect(title, currentSortOption, locationVersion) {
-                        mainViewModel.fetchCategory(title)
-                    }
-                    val results = categoryResults[title] ?: emptyList()
-                    val isCatLoading = categoryLoading[title] ?: false
-                    
-                    if (isCatLoading && results.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicatorMMD()
-                        }
-                    } else if (results.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("No results found for $title")
-                        }
-                    } else {
-                        SearchScreen(
-                            searchResults = results,
-                            onPoiSelected = handlePoiSelection
+                }
+
+                HorizontalDividerMMD(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+
+                PanoramaHeader(
+                    pagerState = pagerState,
+                    titles = categories,
+                    coroutineScope = scope,
+                    screenTitle = "PaperMaps"
+                )
+
+                PanoramaPager(
+                    state = pagerState,
+                    modifier = Modifier.weight(1f)
+                ) { page ->
+                    val title = categories[page]
+                    if (page == 0) {
+                        LandingFavorites(
+                            quickLocations = quickLocations,
+                            onQuickLocationClicked = { quickLoc ->
+                                scope.launch {
+                                    val cachedFav = favoritesPois.firstOrNull {
+                                        it.name == quickLoc.label && it.address.street == quickLoc.address
+                                    }
+                                    val coords = when {
+                                        quickLoc.lat != null && quickLoc.lng != null &&
+                                            !(quickLoc.lat == 0.0 && quickLoc.lng == 0.0) -> quickLoc.lat to quickLoc.lng
+                                        cachedFav?.lat != null && cachedFav.lng != null &&
+                                            !(cachedFav.lat == 0.0 && cachedFav.lng == 0.0) -> cachedFav.lat to cachedFav.lng
+                                        else -> geocodingService.getCoordinates(quickLoc.address)?.also { fetched ->
+                                            if (!(fetched.first == 0.0 && fetched.second == 0.0)) {
+                                                userPreferencesRepository.updateQuickLocationCoordinates(
+                                                    quickLoc.id,
+                                                    fetched.first,
+                                                    fetched.second
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val lat = coords?.first ?: 0.0
+                                    val lng = coords?.second ?: 0.0
+                                    val encodedName = URLEncoder.encode(quickLoc.label, StandardCharsets.UTF_8.toString())
+                                    val encodedAddress = URLEncoder.encode(quickLoc.address, StandardCharsets.UTF_8.toString())
+                                    navController.navigate("map?poiName=$encodedName&poiAddress=$encodedAddress&isPlace=false&lat=$lat&lng=$lng")
+                                }
+                            }
                         )
+                    } else {
+                        val results = categoryResults[title] ?: emptyList()
+                        val isCatLoading = categoryLoading[title] ?: false
+                        
+                        if (isCatLoading && results.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicatorMMD()
+                            }
+                        } else if (results.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("No results found for $title")
+                            }
+                        } else {
+                            SearchScreen(
+                                searchResults = results,
+                                onPoiSelected = handlePoiSelection
+                            )
+                        }
                     }
                 }
-            }
 
-            val actions = mutableListOf<AppbarAction>()
-            
-            if (pagerState.currentPage > 0) {
+                val actions = mutableListOf<AppbarAction>()
+                
+                if (pagerState.currentPage > 0) {
+                    actions.add(
+                        AppbarAction(
+                            icon = Icons.Filled.Menu,
+                            label = "Sort",
+                            onClick = { showSortBottomSheet = true }
+                        )
+                    )
+                }
+                
+                if (pagerState.currentPage == 0) {
+                    actions.add(
+                        AppbarAction(
+                            icon = Icons.Filled.Add,
+                            label = "Add",
+                            onClick = { navController.navigate("search?autoFocus=true&saveAs=NEW_QUICK_LOCATION") }
+                        )
+                    )
+                }
                 actions.add(
                     AppbarAction(
-                        icon = Icons.Filled.Menu,
-                        label = "Sort",
-                        onClick = { showSortBottomSheet = true }
+                        icon = Icons.Outlined.Search,
+                        label = "Search",
+                        onClick = {
+                            searchViewModel?.resetSearch()
+                            navController.navigate("search?autoFocus=true")
+                        }
                     )
                 )
-            }
-            
-            if (pagerState.currentPage == 0) {
                 actions.add(
                     AppbarAction(
-                        icon = Icons.Filled.Add,
-                        label = "Add",
-                        onClick = { navController.navigate("search?autoFocus=true&saveAs=NEW_QUICK_LOCATION") }
+                        icon = Icons.Outlined.Settings,
+                        label = "Settings",
+                        onClick = { navController.navigate("settings") }
                     )
                 )
-            }
-            actions.add(
-                AppbarAction(
-                    icon = Icons.Outlined.Search,
-                    label = "Search",
-                    onClick = {
-                        searchViewModel?.resetSearch()
-                        navController.navigate("search?autoFocus=true")
-                    }
-                )
-            )
-            actions.add(
-                AppbarAction(
-                    icon = Icons.Outlined.Settings,
-                    label = "Settings",
-                    onClick = { navController.navigate("settings") }
-                )
-            )
 
-            AnimatedVisibility(visible = isRefreshingLocation) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                AnimatedVisibility(visible = isRefreshingLocation) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                ApplicationBar(actions = actions)
             }
-            ApplicationBar(actions = actions)
         }
     }
 

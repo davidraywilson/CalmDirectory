@@ -51,7 +51,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                             Manifest.permission.ACCESS_FINE_LOCATION
                         ) == PackageManager.PERMISSION_GRANTED
                     ) {
-                        val location = locationService.getBestLocationOrNull()
+                        val location = locationService.getBestLocationOrNull(forceRefresh = true)
                         if (location != null) {
                             val address = geocodingService.getAddress(location.latitude, location.longitude)
                             _currentLocation.value = address ?: "Address not found"
